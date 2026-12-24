@@ -1,0 +1,4 @@
+interface:
+  display_name: "M33kAuras"
+  short_description: "Внутриигровые ВА для WoW Midnight и проверка API"
+  default_prompt: "Используй $m33kauras для создания ВА с готовыми настройками и Lua для вставки."
