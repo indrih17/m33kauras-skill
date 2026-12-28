@@ -3,6 +3,7 @@ local proto = {}
 local function frame()
     return setmetatable({points={}}, {__index=proto})
 end
+Widget, newWidget = proto, frame
 function CreateFrame() return frame() end
 for name in ("EnableMouse SetEditModePreviewEnabled SetReverse SetHideCountdownNumbers " ..
         "SetFrameLevel SetColorTexture SetClipsChildren SetTextColor UpdateAllAuras SetText " ..

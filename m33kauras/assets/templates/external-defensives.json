@@ -1,0 +1,10 @@
+{
+  "template": "external-defensives",
+  "name": "Внешняя защита",
+  "icon": 135936,
+  "width": 300,
+  "height": 88,
+  "rows": 3,
+  "fontSize": 13,
+  "load": {}
+}

@@ -78,6 +78,32 @@ class Local(unittest.TestCase):
             with self.subTest(name=name):
                 lua.globals().exercise(name, read(ASSETS / (name + "-init.lua")))
 
+    def test_native_widgets(self):
+        lua = LuaRuntime()
+        lua.execute(read(HERE / "widgets.lua"))
+        lua.execute(read(HERE / "gameplay.lua"))
+        for name in ("hidden-stacks", "external-defensives"):
+            tree = example(name)
+            for d in tree.get("children", [tree]):
+                with self.subTest(name=d["id"]):
+                    lua.globals().testWidget(lua.table_from(d, recursive=True))
+        lua.globals().testCoverage(read(ASSETS / "coverage-init.lua"))
+
+    def test_hidden_stack_settings(self):
+        spec = json.loads(read(ASSETS / "templates/hidden-stacks.json"))
+        for cap, ready in ((2, 1), (5, 3), (9, 8)):
+            children = template(dict(spec, segments=cap, ready=ready, spell=192081))["children"]
+            self.assertEqual(len(children), cap + 1)
+            self.assertEqual(children[0]["fixedWidth"], spec["width"])
+            for index, d in enumerate(children):
+                self.assertEqual(d["authorOptions"][0], children[0]["authorOptions"][0])
+                self.assertEqual(d["config"]["preview"], ready)
+                self.assertEqual(d["authorOptions"][0]["max"], cap)
+                self.assertIn(f"= 192081, {cap}, {ready}, {index}\n", d["actions"]["init"]["custom"])
+        for invalid in (0, 6, 2.5, True, "2"):
+            with self.assertRaises(ValueError):
+                template(dict(spec, ready=invalid))
+
     def test_api_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -121,16 +147,55 @@ class Installed(unittest.TestCase):
 
     def test_templates_against_addon(self):
         for layout, version, count in (("group", 2000, 11), ("segments", 1421, 6),
-                                       ("timer", 1421, 1), ("stacks", 1421, 1)):
+                                       ("timer", 1421, 1), ("stacks", 1421, 1),
+                                       ("hidden-stacks", 1421, 8), ("external-defensives", 1421, 1)):
             with self.subTest(layout=layout):
                 tree = example(layout)
-                text = self.codec.build(tree, 120107)
+                text = self.codec.build(tree, 120200 if "m103" in self.codec.version else 120107)
                 lua = self.codec.lua
                 decoded = lua.globals().StringToTable(text.encode(), True)
                 packet = self.codec.from_lua(decoded, lua.table())
                 self.assertEqual(packet["v"], version)
                 self.assertEqual(validate(packet, self.codec), count)
                 self.assertEqual(packet, self.codec.decode(text))
+
+    def test_editor_options(self):
+        editor = ADDON.parent / "M33kAurasOptions" / "AuthorOptions.lua"
+        if not editor.is_file():
+            self.skipTest("M33kAurasOptions not installed")
+        lua = LuaRuntime()
+        types, main, ui = read(ADDON / "Types.lua"), read(ADDON / "M33kAuras.lua"), read(editor)
+        lua.execute("""
+local Private, tinsert = {}, table.insert
+local function CopyTable(t)
+    local copy = {}
+    for k,v in pairs(t) do copy[k] = type(v)=="table" and CopyTable(v) or v end
+    return copy
+end
+""" + types[types.index("Private.author_option_classes ="):types.index("Private.author_option_types =")]
+            + main[main.index("local function customOptionIsValid("):main.index("local oldDataStub =")]
+            + ui[ui.index("local function neq("):ui.index("local function name(")]
+            + ui[ui.index("local function initReferences("):ui.index("local function valuesAreEqual(")]
+            + """
+function editorOptions(items)
+    local merged = {}
+    for _,d in ipairs(items) do
+        local n = #d.authorOptions
+        validateUserConfig(d, d.authorOptions, d.config)
+        assert(n == #d.authorOptions)
+        for _,option in ipairs(d.authorOptions) do assert(d.config[option.key] ~= nil) end
+        mergeOptions(merged, d, d.authorOptions, d.config, {})
+    end
+    return merged
+end
+""")
+        children = example("hidden-stacks")["children"]
+        merged = lua.globals().editorOptions(lua.table_from(children, recursive=True))
+        self.assertEqual(len(merged), 4)
+        self.assertEqual(merged[1].key, "preview")
+        self.assertEqual(set(merged[1].references), {child["id"] for child in children})
+        external = lua.table_from([example("external-defensives")], recursive=True)
+        self.assertEqual(len(lua.globals().editorOptions(external)), 6)
 
     def test_list_thumbnails(self):
         options = ADDON.parent / "M33kAurasOptions" / "RegionOptions"
@@ -139,14 +204,15 @@ class Installed(unittest.TestCase):
         lua = LuaRuntime()
         lua.execute(read(HERE / "thumbnails.lua"))
         packet = assemble(example("group"), 120107, self.codec.version, self.codec.internal)
-        empty = dict(regionType="empty", thumbnailIcon=134400)
+        hidden = assemble(example("hidden-stacks"), 120200, self.codec.version, self.codec.internal)
+        empty = example("external-defensives")
         for kind in ("Group", "Text", "Texture", "AuraBar", "Empty"):
             code = read(options / (kind + ".lua"))
             start = code.index("local function " + ("GetRotatedPoints" if kind == "Texture"
                                                     else "modifyThumbnail"))
             end = code.index("\nend", code.index("local function modifyThumbnail")) + 4
             callback = lua.execute(code[start:end] + "\nreturn modifyThumbnail")
-            for d in [packet["d"], *packet["c"].values(), empty]:
+            for d in [packet["d"], *packet["c"].values(), hidden["d"], *hidden["c"].values(), empty]:
                 if d["regionType"] == kind.lower():
                     lua.globals().exercise(callback, lua.table_from(d, recursive=True))
 

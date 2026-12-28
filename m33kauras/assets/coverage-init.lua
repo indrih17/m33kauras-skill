@@ -54,21 +54,37 @@ local function eligible(u)
     if hasanysecretvalues(attack, dead, combat) then return false end
     return attack and not dead and combat
 end
-env.refresh = function()
+local bound = {}
+env.refresh = function(event, unit)
     if not env.running then return end
+    -- SetUnit and SetEnabled already rescan on changes. UNIT_AURA belongs
+    -- to the native container. A recycled nameplate can keep the same token.
+    local reset = event == "PLAYER_ENTERING_WORLD" or event == "STATUS"
+        or event == "ADDON_RESTRICTION_STATE_CHANGED"
+    local added = event == "NAME_PLATE_UNIT_ADDED"
+    local removed = event == "NAME_PLATE_UNIT_REMOVED"
     local count = 0
     for i = 1, 40 do
         local u = "nameplate"..i
-        if eligible(u) then
+        if not (removed and unit == u) and eligible(u) then
             count = count + 1
             local box = env.nodes[count]
-            box:SetUnit(u)
-            box:SetEnabled(true)
-            box:UpdateAllAuras()
+            if bound[count] ~= u then
+                box:SetUnit(u)
+                if not bound[count] then box:SetEnabled(true) end
+                bound[count] = u
+            elseif reset or (added and unit == u) then
+                box:UpdateAllAuras()
+            end
             if count == limit then break end
         end
     end
-    for i = count + 1, limit do env.nodes[i]:SetEnabled(false) end
+    for i = count + 1, limit do
+        if bound[i] then
+            env.nodes[i]:SetEnabled(false)
+            bound[i] = nil
+        end
+    end
     if env.total ~= count then
         env.total = count
         for n = 0, limit do
@@ -85,7 +101,10 @@ env.stop = function()
     env.running = false
     if env.timer then env.timer:Cancel() env.timer = nil end
     if env.nodes then
-        for _, box in ipairs(env.nodes) do box:SetEnabled(false) end
+        for i, box in ipairs(env.nodes) do
+            box:SetEnabled(false)
+            bound[i] = nil
+        end
         env.view:Hide()
     end
 end

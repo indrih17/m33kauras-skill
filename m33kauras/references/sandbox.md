@@ -44,15 +44,23 @@ function(event)
 end
 ~~~
 
-Для покрытия включи Load → In Combat, Custom → Status → Event(s). Строка событий NAME_PLATE_UNIT_ADDED NAME_PLATE_UNIT_REMOVED PLAYER_ENTERING_WORLD. Для CD используй штатный Cooldown Progress (Spell) → Barkskin 22812 → Show on Cooldown с исключением GCD. В файле поменяй ID вместе с триггером при адаптации. Для покрытия триггер:
+Для CD используй штатный Cooldown Progress (Spell) → Barkskin 22812 → Show on Cooldown с исключением GCD. В файле поменяй ID вместе с триггером при адаптации.
+
+Для покрытия включи Load → In Combat, Custom → Status → Event(s). Скопируй строку событий и передай в refresh оба аргумента. При обновлении старого примера замени и On Init, и триггер.
+
+```text
+NAME_PLATE_UNIT_ADDED NAME_PLATE_UNIT_REMOVED PLAYER_ENTERING_WORLD ADDON_RESTRICTION_STATE_CHANGED
+```
 
 ~~~lua
-function(event)
+function(event, unit)
     if event == "OPTIONS" then return false end
-    if aura_env.refresh then aura_env.refresh() end
+    if aura_env.refresh then aura_env.refresh(event, unit) end
     return true
 end
 ~~~
+
+Раз в секунду проверяется состав целей. При прежнем составе событие UNIT_AURA обслуживает сам контейнер. Изменение SetUnit или SetEnabled уже вызывает полную сверку в проверенных сборках. На ADDED с прежним номером обновляется только соответствующий контейнер. REMOVED сразу исключает цель из текущего прохода. При входе в мир и смене ограничений сверяются все активные места. После выгрузки привязки сбрасываются. На стенде [проверка покрытия](../scripts/gameplay.lua) за 60 проходов с шестью неизменными целями получила 0 принудительных обновлений вместо 360. Это счётчик вызовов, сканирование целей сохраняется.
 
 Скрытие, выгрузка и повторный показ вызывают один и тот же идемпотентный код. Для массовых добавлений неймплейтов объединяй обновления в следующий кадр. Не вызывай start на каждом событии. Сначала проверь отсутствие ошибок вне боя. Если шаблон отсутствует, пример оставляет пустой регион. Не подменяй это сообщением «DoT отсутствует».
 

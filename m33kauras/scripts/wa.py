@@ -1,5 +1,6 @@
 """Build, validate, edit and compare M33kAuras exports using trusted addon libraries."""
 import argparse
+import copy
 import json
 import re
 import secrets
@@ -128,24 +129,56 @@ def assemble(tree, toc, version, internal):
     return numeric_tables(packet)
 
 
+def widget(d, code, options):
+    """Keep live bindings out of OPTIONS. Child options merge in the group editor."""
+    for kind, key, title, default, *limits in options:
+        opt = dict(type=kind, key=key, name=title, default=default, width=1)
+        if limits:
+            opt.update(min=limits[0], max=limits[1], step=1, bigStep=1)
+        d["authorOptions"].append(opt)
+        d["config"][key] = default[:] if isinstance(default, list) else default
+    d["authorMode"] = False
+    stop = "if aura_env.stop then aura_env.stop() end"
+    d["actions"] = dict(
+        init=dict(do_custom=True, custom=code, do_custom_load=True, customOnLoad=stop,
+                  do_custom_unload=True, customOnUnload=stop),
+        start=dict(do_custom=True, custom="if aura_env.start then aura_env.start() end"),
+        finish=dict(do_custom=True, custom=stop))
+    d["triggers"]["#1"]["trigger"] = dict(
+        type="custom", event="Health", custom_type="status", check="event",
+        events="PLAYER_ENTERING_WORLD ADDON_RESTRICTION_STATE_CHANGED",
+        custom="""function(event)
+    if event == "OPTIONS" then
+        if aura_env.preview then aura_env.preview() end
+    elseif aura_env.refresh then
+        aura_env.refresh()
+    end
+    return true
+end""")
+    return d
+
+
 def template(spec):
-    """Native regions for readable player buffs. Each child has its own trigger."""
+    """Each child owns its trigger, size and lifecycle."""
+    layout = spec["template"]
+    external = layout == "external-defensives"
+    hidden = layout == "hidden-stacks"
     n, width, gap = spec.get("segments", 1), spec["width"], spec.get("gap", 0)
-    require(1 <= n <= 40 and width > (n - 1) * gap and gap >= 0, "Invalid segment layout")
-    require(type(spec["spell"]) is int and spec["spell"] > 0 and spec.get("height", 1) > 0,
+    require(type(n) is int and 1 <= n <= 40 and width > (n - 1) * gap and gap >= 0, "Invalid segment layout")
+    require((external or (type(spec["spell"]) is int and spec["spell"] > 0)) and spec.get("height", 1) > 0,
             "Invalid spell or height")
     require(spec["name"].strip() and spec.get("fontSize", 1) > 0, "Invalid name or font size")
-    for key in ("color", "textColor"):
+    for key in ("color", "textColor", "empty", "building", "charged", "capped"):
         if key in spec:
             rgba = spec[key]
             require(len(rgba) == 4 and all(0 <= c <= 1 for c in rgba) and rgba[3] > 0,
                     "Expected visible RGBA color: " + key)
-    layout = spec["template"]
-    require(layout in ("group", "segments", "stacks", "timer"), "Unknown template")
+    require(hidden or external or layout in ("group", "segments", "stacks", "timer"), "Unknown template")
     prefix = spec["name"]
 
     def region(kind, title, x=0, y=0, threshold=None, **fields):
-        trigger = dict(type="aura2", event="Health", unit="player", debuffType="HELPFUL",
+        trigger = {} if external or hidden else dict(
+                       type="aura2", event="Health", unit="player", debuffType="HELPFUL",
                        useExactSpellId=True, auraspellids=[str(spec["spell"])], matchesShowOn="showOnActive")
         if threshold:
             trigger.update(useStacks=True, stacksOperator=">=", stacks=str(threshold))
@@ -164,7 +197,7 @@ def template(spec):
     def label(title, text, x=0):
         return region("text", title, x=x, displayText=text, font="Friz Quadrata TT",
                       fontSize=spec["fontSize"], color=spec["textColor"], outline="OUTLINE",
-                      automaticWidth="Fixed", fixedWidth=width if layout == "stacks" else width / 2,
+                      automaticWidth="Fixed", fixedWidth=width if layout == "stacks" or hidden else width / 2,
                       justify="CENTER",
                       wordWrap="Elide", customTextUpdate="event")
 
@@ -173,11 +206,49 @@ def template(spec):
                       progressSource=[-1, ""], texture="Blizzard", textureSource="LSM",
                       orientation="HORIZONTAL", barColor=spec["color"], backgroundColor=[0, 0, 0, .6])
 
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    if external:
+        rows = spec["rows"]
+        require(type(rows) is int and 1 <= rows <= 8 and 6 <= spec["fontSize"] <= 48,
+                "Expected 1..8 rows and font size 6..48")
+        d = region("empty", "Эффекты", width=width, height=spec["height"], thumbnailIcon=spec["icon"])
+        return widget(d, (assets / "external-defensives-init.lua").read_text(encoding="utf-8-sig"), [
+            ("range", "rows", "Максимум эффектов", rows, 1, 8),
+            ("range", "fontSize", "Размер шрифта", spec["fontSize"], 6, 48),
+            ("toggle", "classColors", "Цвет имени по классу", True),
+            ("color", "spellColor", "Способность", [1, 1, 1, 1]),
+            ("color", "casterColor", "Имя без цвета класса", [.4, .9, 1, 1]),
+            ("color", "timeColor", "Время", [1, .84, .35, 1])])
     if layout == "timer":
         return timer()
     if layout == "stacks":
         return label("Стаки", "%s")
     w = (width - (n - 1) * gap) / n
+    if hidden:
+        ready = spec.get("ready", n - 1)
+        require(type(ready) is int and 1 <= ready < n, "Expected 1 <= ready < segments")
+        code = (assets / "hidden-stacks-init.lua").read_text(encoding="utf-8-sig")
+        preview = ("range", "preview", "Пример стаков в /wa", ready, 0, n)
+        colors = [("color", k, title, spec[k]) for k, title in
+                  (("building", "Набор"), ("charged", "Готово"), ("capped", "Максимум"))]
+
+        def part(d, index):
+            declaration = f'local spell, cap, ready, index = {spec["spell"]}, {n}, {ready}, {index}'
+            source, count = re.subn(r"(?m)^local spell, cap, ready, index = .*", declaration, code)
+            require(count == 1, "Missing stack parameters")
+            return widget(d, source, [preview, *colors] if index else [preview])
+
+        counter = label("Стаки", f"{ready}/{n}")
+        counter["yOffset"] = (spec["fontSize"] + spec["height"]) / 2 + gap
+        children = [part(counter, 0)]
+        for i in range(1, n + 1):
+            cell = region("texture", f"Сегмент {i}", x=(i - (n + 1) / 2) * (w + gap),
+                          width=w, height=spec["height"], texture=r"Interface\Buttons\WHITE8X8",
+                          blendMode="BLEND", color=spec["empty"])
+            children.append(part(cell, i))
+        root = group("Сегменты", children)
+        root["triggers"] = copy.deepcopy(children[0]["triggers"])
+        return root
     row = group("Сегменты", [
         region("texture", str(i), x=(i - (n + 1) / 2) * (w + gap), threshold=i,
                width=w, height=spec["height"], texture=r"Interface\Buttons\WHITE8X8",
@@ -227,6 +298,7 @@ def main():
             cmd.add_argument("--out", type=Path, required=True)
         if name == "build":
             cmd.add_argument("--spell", type=int)
+            cmd.add_argument("--ready", type=int, help="Ready threshold for hidden-stacks")
             cmd.add_argument("--name")
             cmd.add_argument("--segments", type=int)
             cmd.add_argument("--save-tree", type=Path, help="Save editable JSON with stable UIDs")
@@ -242,7 +314,11 @@ def main():
     if args.command in ("build", "pack"):
         tree = read_json(args.input.read_text(encoding="utf-8-sig"))
         if args.command == "build":
-            tree.update({k: getattr(args, k) for k in ("spell", "name", "segments")
+            if args.ready is not None:
+                require(tree["template"] == "hidden-stacks", "--ready requires hidden-stacks")
+            if tree["template"] == "external-defensives":
+                require(args.spell is None and args.segments is None, "External defenses use a category filter")
+            tree.update({k: getattr(args, k) for k in ("spell", "name", "segments", "ready")
                          if getattr(args, k) is not None})
             tree = template(tree)
         encoded = codec.build(tree, args.toc)

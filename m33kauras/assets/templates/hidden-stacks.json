@@ -1,0 +1,18 @@
+{
+  "template": "hidden-stacks",
+  "name": "Dark Shard",
+  "spell": 1324583,
+  "icon": 134400,
+  "segments": 6,
+  "ready": 5,
+  "width": 240,
+  "height": 12,
+  "gap": 3,
+  "fontSize": 16,
+  "textColor": [1, 1, 1, 1],
+  "empty": [0.12, 0.12, 0.14, 0.9],
+  "building": [1, 0.72, 0.14, 1],
+  "charged": [0.20, 0.91, 0.49, 1],
+  "capped": [1, 0.2, 0.12, 1],
+  "load": {"use_class_and_spec": true, "class_and_spec": {"single": 104, "multi": {}}}
+}
