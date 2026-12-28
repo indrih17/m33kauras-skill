@@ -1,0 +1,14 @@
+{
+  "template": "stacks",
+  "name": "M33 stacks",
+  "spell": 192081,
+  "width": 240,
+  "fontSize": 16,
+  "textColor": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "load": {}
+}

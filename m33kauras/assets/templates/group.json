@@ -1,0 +1,24 @@
+{
+  "template": "group",
+  "name": "M33 group",
+  "spell": 192081,
+  "icon": 1378702,
+  "segments": 5,
+  "width": 240,
+  "height": 12,
+  "gap": 3,
+  "fontSize": 16,
+  "textColor": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "color": [
+    0.13,
+    0.82,
+    0.68,
+    1
+  ],
+  "load": {}
+}

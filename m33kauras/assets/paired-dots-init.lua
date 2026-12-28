@@ -1,6 +1,7 @@
 -- Empty 18x18. On Init. Display the second matching aura on the hostile target.
 local env = aura_env
-local size, pitch = 18, 22
+-- Fixed internal spacing, clipped by the editable viewport (up to 1024x1024).
+local size, pitch = 1024, 1028
 local template = "CustomAuraContainerTemplate"
 env.stop = function()
     if env.container then env.container:SetEnabled(false) end
@@ -12,8 +13,7 @@ env.start = function()
         or not AnchorUtil or not AnchorUtil.FlowDirection then return end
     if not env.container then
         local window = CreateFrame("Frame", nil, env.region)
-        window:SetSize(size, size)
-        window:SetPoint("CENTER", env.region, "CENTER")
+        window:SetAllPoints(env.region)
         window:SetClipsChildren(true)
         local bg = window:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints(window)
@@ -21,7 +21,7 @@ env.start = function()
         local box = CreateFrame("AuraContainer", nil, window, template)
         box:SetEnabled(false)
         box:SetEditModePreviewEnabled(false)
-        box:SetSize(size, size)
+        box:SetSize(1, 1)
         box:SetPoint("TOPLEFT", window, "TOPLEFT", -pitch, 0)
         box:SetFlowLayoutAnchorPoint("TOPLEFT")
         box:SetFlowLayoutGrowthDirection(AnchorUtil.FlowDirection.Right, AnchorUtil.FlowDirection.Down)

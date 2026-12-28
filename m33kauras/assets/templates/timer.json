@@ -1,0 +1,14 @@
+{
+  "template": "timer",
+  "name": "M33 timer",
+  "spell": 192081,
+  "width": 240,
+  "height": 12,
+  "color": [
+    0.13,
+    0.82,
+    0.68,
+    1
+  ],
+  "load": {}
+}

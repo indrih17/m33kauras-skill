@@ -28,8 +28,9 @@ env.start = function()
         mark:SetAllPoints(env.region)
         mark:SetColorTexture(1, .32, .03, .85)
         local shield = env.region:CreateTexture(nil, "OVERLAY")
-        shield:SetSize(5, 16)
-        shield:SetPoint("RIGHT", env.region, "RIGHT")
+        shield:SetWidth(5)
+        shield:SetPoint("TOPRIGHT", env.region, "TOPRIGHT")
+        shield:SetPoint("BOTTOMRIGHT", env.region, "BOTTOMRIGHT")
         shield:SetColorTexture(.55, .7, 1, 1)
         env.important, env.shield = mark, shield
     end

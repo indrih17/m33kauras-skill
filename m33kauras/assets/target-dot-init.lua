@@ -14,15 +14,14 @@ env.start = function()
         or not C_XMLUtil.GetTemplateInfo(template) then return end
     if not env.container then
         local box = CreateFrame("AuraContainer", nil, env.region, template)
-        box:SetSize(36, 36)
-        box:SetPoint("CENTER", env.region, "CENTER")
+        box:SetAllPoints(env.region)
         box:SetEnabled(false)
         box:SetEditModePreviewEnabled(false)
         box:SetUnit("target")
-        local slot = box:AddAuraSlot("mine", "HARMFUL|PLAYER", {
+        box:AddAuraSlot("mine", "HARMFUL|PLAYER", {
             candidateFilters = {includeSpellIDs = {[dotID] = true}},
             initializeFrame = function(button)
-                button:SetSize(36, 36)
+                button:SetAllPoints(env.region)
                 button:EnableMouse(false)
                 local icon = button:CreateTexture(nil, "ARTWORK")
                 icon:SetAllPoints(button)
@@ -42,14 +41,14 @@ env.start = function()
                 if button.AddPandemicRegion then
                     local stripe = top:CreateTexture(nil, "OVERLAY")
                     stripe:SetColorTexture(0.3, 1, 0.45, 1)
-                    stripe:SetSize(36, 4)
-                    stripe:SetPoint("BOTTOM", top, "BOTTOM")
+                    stripe:SetHeight(4)
+                    stripe:SetPoint("BOTTOMLEFT", top, "BOTTOMLEFT")
+                    stripe:SetPoint("BOTTOMRIGHT", top, "BOTTOMRIGHT")
                     stripe:Hide()
                     button:AddPandemicRegion(stripe)
                 end
             end
         })
-        slot:SetPoint("CENTER", box, "CENTER")
         env.container = box
     end
     env.container:SetEnabled(true)

@@ -4,7 +4,7 @@ local template = "CustomAuraContainerTemplate"
 local showOne = false
 local function initialize(button)
     button:EnableMouse(false)
-    button:SetSize(160, 20)
+    button:SetAllPoints(env.region)
     local fill = CreateFrame("StatusBar", nil, button)
     fill:SetAllPoints(button)
     fill:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
@@ -28,9 +28,10 @@ local function initialize(button)
     button:SetDurationText(time, {})
     if button.AddPandemicRegion then
         local edge = fill:CreateTexture(nil, "OVERLAY")
-        edge:SetSize(160, 2)
+        edge:SetHeight(2)
         edge:SetColorTexture(.25, 1, .48, 1)
-        edge:SetPoint("BOTTOM", fill, "BOTTOM")
+        edge:SetPoint("BOTTOMLEFT", fill, "BOTTOMLEFT")
+        edge:SetPoint("BOTTOMRIGHT", fill, "BOTTOMRIGHT")
         edge:Hide()
         button:AddPandemicRegion(edge)
     end
@@ -43,16 +44,14 @@ env.start = function()
         or not C_XMLUtil.GetTemplateInfo(template) then return end
     if not env.container then
         local box = CreateFrame("AuraContainer", nil, env.region, template)
-        box:SetSize(160, 20)
-        box:SetPoint("CENTER", env.region, "CENTER")
+        box:SetAllPoints(env.region)
         box:SetEnabled(false)
         box:SetEditModePreviewEnabled(false)
         box:SetUnit("target")
-        local slot = box:AddAuraSlot("thrash", "HARMFUL|PLAYER", {
+        box:AddAuraSlot("thrash", "HARMFUL|PLAYER", {
             candidateFilters={includeSpellIDs={[192090]=true}},
             initializeFrame=initialize
         })
-        slot:SetPoint("CENTER", box, "CENTER")
         env.container = box
     end
     env.container:SetEnabled(true)

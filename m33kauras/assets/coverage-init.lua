@@ -1,6 +1,6 @@
 -- Actions / On Init. Empty region, no clones. Sample at most six plates.
 local env = aura_env
-local dotID, limit, step = 164812, 6, 384
+local dotID, limit, step = 164812, 6, 2048
 local template = "CustomAuraContainerTemplate"
 local safeLayout = "DisableUntrustedLayoutScriptsTemplate"
 local function build()
@@ -8,8 +8,7 @@ local function build()
         or not C_XMLUtil.GetTemplateInfo(template)
         or not C_XMLUtil.GetTemplateInfo(safeLayout) then return end
     local view = CreateFrame("Frame", nil, env.region)
-    view:SetSize(88, 30)
-    view:SetPoint("CENTER", env.region, "CENTER")
+    view:SetAllPoints(env.region)
     view:SetClipsChildren(true)
     local nodes, labels = {}, {}
     local previous
@@ -34,7 +33,13 @@ local function build()
         })
     end
     local strip = CreateFrame("Frame", nil, view, safeLayout)
-    strip:SetSize(88, 30)
+    -- Measure only the public viewport, never the secret flow layout.
+    local function resize(_, width, height)
+        if hasanysecretvalues(width, height) then return end
+        if width > 0 and height > 0 then strip:SetSize(width, height) end
+    end
+    view:SetScript("OnSizeChanged", resize)
+    resize(view, view:GetWidth(), view:GetHeight())
     strip:SetPoint("TOPLEFT", previous, "TOPRIGHT")
     for n = 0, limit do
         local label = strip:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
