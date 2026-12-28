@@ -3,6 +3,7 @@ import argparse
 import copy
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,8 @@ from pathlib import Path
 from lupa.lua51 import LuaRuntime
 
 import api_diff
-from wa import Codec, assemble, template, unpack_deflate, validate
+from wa import Codec, assemble, template, unpack, unpack_deflate, validate
+from wa_packet import changes, check_identity, describe, numeric_tables, read_json, same
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -28,6 +30,17 @@ def example(name):
 
 
 class Local(unittest.TestCase):
+    def test_numeric_keys(self):
+        packet = assemble(example("timer"), 120107, "mock", 90)
+        packet["extra"] = {1: "numeric", "#1": "text", "##1": "escaped",
+                           "1": "string", -5: True, 0.5: False, 0: {}, "name": "Ярость"}
+        self.assertTrue(same(packet, numeric_tables(read_json(unpack(packet)))))
+        self.assertFalse(same({1: True}, {1: 1}))
+        with self.assertRaises(ValueError):
+            read_json('{"uid":"first","uid":"second"}')
+        with self.assertRaises(ValueError):
+            numeric_tables({"#1": 1, "#1.0": 2})
+
     def test_links(self):
         for doc in [ROOT / "SKILL.md", *(ROOT / "references").glob("*.md")]:
             for link in re.findall(r"\]\(([^)]+)\)", read(doc)):
@@ -153,6 +166,113 @@ class Installed(unittest.TestCase):
                 trigger = d["triggers"][1]["trigger"]
                 self.assertEqual(trigger["stacks"], str(n))
                 self.assertTrue(trigger["useStacks"])
+
+    def test_six_regressions(self):
+        for field, value in (("regionType", "bogus"), ("fixedWidth", -1),
+                             ("customText", "function( ! broken"), ("tocversion", -1),
+                             ("auraspellids", {}), ("untrigger", "function( ! broken")):
+            with self.subTest(field=field):
+                packet = assemble(example("stacks"), 120107, self.codec.version, self.codec.internal)
+                region = packet["d"]
+                entry = region["triggers"][1]
+                if field == "auraspellids":
+                    entry["trigger"][field] = value
+                elif field == "untrigger":
+                    entry["trigger"] = dict(type="custom", custom_type="event", custom_hide="custom",
+                                            custom="function() return true end")
+                    entry["untrigger"]["custom"] = value
+                else:
+                    region[field] = value
+                    if field == "customText":
+                        region["displayText"] = "%c"
+                with self.assertRaisesRegex(ValueError, field):
+                    self.codec.encode(packet, [])
+
+    def test_custom_field_wrappers(self):
+        packet = assemble(example("timer"), 120200, self.codec.version, self.codec.internal)
+        trigger = dict(type="custom", custom_type="stateupdate",
+                       custom="function() error('never call') end", customVariables='{ n="number" }')
+        packet["d"]["triggers"][1]["trigger"] = trigger
+        self.codec.encode(packet)
+        trigger["customVariables"] = "{ n= }"
+        with self.assertRaisesRegex(ValueError, "customVariables"):
+            self.codec.encode(packet)
+        trigger.update(custom_type="status", customOverlay2="function(!")
+        with self.assertRaisesRegex(ValueError, "customOverlay2"):
+            self.codec.encode(packet)
+
+    def test_legacy_repack(self):
+        for layout in ("timer", "segments", "group"):
+            with self.subTest(layout=layout):
+                packet = assemble(example(layout), 120105, "older", 89)
+                del packet["isM33kAuras"]
+                packet["wagoID"] = "untouched"
+                packet["d"]["config"] = {"число": 3, 0: False, "#1": "text"}
+                packet["d"]["load"] = {"use_class": True}
+                if layout != "timer":
+                    del packet["d"]["groupIcon"]
+                edited = numeric_tables(read_json(unpack(packet)))
+                notes = []
+                rebuilt = self.codec.decode(self.codec.encode(edited, notes))
+                self.assertTrue(notes)
+                self.assertTrue(same(packet, rebuilt))
+                self.assertEqual(list(changes(packet, rebuilt)), [])
+                check_identity(packet, rebuilt)
+                edited["d"]["uid"] = "other"
+                with self.assertRaisesRegex(ValueError, "UID"):
+                    check_identity(packet, edited)
+
+    def test_nested_order_and_identity(self):
+        packet = assemble(example("group"), 120107, self.codec.version, self.codec.internal)
+        changed = copy.deepcopy(packet)
+        c = changed["c"]
+        c[2], c[3] = c[3], c[2]
+        self.assertEqual([x[0] for x in changes(packet, changed)], ["packet.order"])
+        with self.assertRaisesRegex(ValueError, "order"):
+            check_identity(packet, changed)
+        with self.assertRaisesRegex(ValueError, "Reordered"):
+            validate(changed, self.codec)
+        notes = []
+        validate(changed, self.codec, notes)
+        self.assertTrue(notes)
+        del changed["d"]["controlledChildren"][3]
+        with self.assertRaisesRegex(ValueError, "Unreachable"):
+            validate(changed, self.codec, [])
+
+    def test_cli_edit(self):
+        def cli(*args, expected=0):
+            result = subprocess.run([sys.executable, "-X", "utf8", HERE / "wa.py", "--addon",
+                                     ADDON, *args], capture_output=True, encoding="utf-8")
+            self.assertEqual(result.returncode, expected, result.stderr)
+            return result.stdout + result.stderr
+
+        with tempfile.TemporaryDirectory() as temp:
+            source, data, out = [Path(temp) / name for name in ("in.txt", "a.json", "out.txt")]
+            tree = example("group")
+            source.write_text(self.codec.build(tree, 120107), encoding="ascii")
+            cli("unpack", source, "--out", data)
+            cli("diff", source, data)
+            packet = read_json(read(data))
+            packet["c"][1]["fontSize"] = 24
+            data.write_text(json.dumps(packet), encoding="utf-8")
+            cli("repack", data, "--original", source, "--out", out)
+            cli("check", out)
+            cli("diff", data, out)
+            diff = cli("diff", source, out, expected=1)
+            self.assertIn(".fontSize: 16 -> 24", diff)
+            self.assertIn("1 change", diff)
+            saved = read(out)
+            packet["c"][1]["uid"] = "replacement"
+            data.write_text(json.dumps(packet), encoding="utf-8")
+            self.assertIn("UID", cli("repack", data, "--original", source, "--out", out, expected=2))
+            self.assertEqual(read(out), saved)
+            cli("repack", data, "--original", source, "--out", source, expected=2)
+            self.assertEqual(tree["uid"], self.codec.decode(read(source))["d"]["uid"])
+
+    def test_line_diff(self):
+        lines = list(describe([("init", "a\nb\nc\n", "a\nB\nc\n")]))
+        self.assertIn('-"b\\n"', lines)
+        self.assertIn('+"B\\n"', lines)
 
     def test_bad_packet(self):
         good = assemble(example("group"), 120200, self.codec.version, self.codec.internal)

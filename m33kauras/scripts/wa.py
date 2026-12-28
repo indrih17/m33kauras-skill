@@ -1,22 +1,20 @@
-"""Build, pack and inspect M33kAuras displays. Only load trusted addon libraries."""
+"""Build, validate, edit and compare M33kAuras exports using trusted addon libraries."""
 import argparse
 import json
-import math
 import re
 import secrets
 import string
+import sys
 import zlib
 from pathlib import Path
 
 from lupa.lua51 import LuaRuntime, LuaError, lua_type
 
-GROUPS = {"group", "dynamicgroup"}
+from wa_packet import (changes, check_identity, describe, editable, number, numeric_tables,
+                       read_json, regions, require, same)
+from wa_validate import validate
+
 LIMIT = 16 * 1024 * 1024
-
-
-def require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
 
 
 def uid():
@@ -36,6 +34,13 @@ class Codec:
         self.version = re.search(r"^## Version:\s*(\S+)", toc, re.M)[1]
         source = (addon / "M33kAuras.lua").read_text(encoding="utf-8-sig")
         self.internal = int(re.search(r"local internalVersion\s*=\s*(\d+)", source)[1])
+        self.region_types = {
+            kind for file in (addon / "RegionTypes").glob("*.lua")
+            for kind in re.findall(r'Private\.RegisterRegionType\(\s*"([^"]+)"',
+                                   file.read_text(encoding="utf-8-sig"))
+            if kind != "fallback"
+        }
+        require(self.region_types, "Cannot find registered addon region types")
         self.lua = LuaRuntime(encoding=None, unpack_returned_tuples=True, max_memory=128 * 1024**2)
         for name in ("LibSerialize", "LibDeflate"):
             path = addon / "Libs" / name / (name + ".lua")
@@ -52,7 +57,7 @@ class Codec:
             return self.lua.table_from({self.to_lua(k): self.to_lua(x) for k, x in v.items()})
         if isinstance(v, str):
             return v.encode()
-        require(type(v) in (bool, float, int) and math.isfinite(v), "Invalid scalar")
+        require(type(v) is bool or number(v), "Invalid scalar")
         return v
 
     def from_lua(self, v, seen):
@@ -60,7 +65,11 @@ class Codec:
             # Use Lua identity to reject shared or cyclic tables before expansion.
             require(not seen[v], "Cyclic or shared table")
             seen[v] = True
-            return {self.from_lua(k, seen): self.from_lua(x, seen) for k, x in v.items()}
+            data = {}
+            for key, value in v.items():
+                require(isinstance(key, bytes) or number(key), "Unsupported Lua table key")
+                data[self.from_lua(key, seen)] = self.from_lua(value, seen)
+            return data
         return v.decode() if isinstance(v, bytes) else v
 
     def decode(self, text):
@@ -73,26 +82,18 @@ class Codec:
 
     def build(self, tree, toc):
         packet = assemble(tree, toc, self.version, self.internal)
-        validate(packet, self)
+        return self.encode(packet)
+
+    def encode(self, packet, warnings=None):
+        validate(packet, self, warnings)
         raw = self.serialize(self.to_lua(packet))
         require(len(raw) <= LIMIT, "Display too large")
         compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
         packed = compressor.compress(raw) + compressor.flush()
         result = "!WA:2!" + self.printable(packed).decode()
         restored = self.decode(result)
-        require(restored == packet, "Round trip mismatch")
-        validate(restored, self)
+        require(same(restored, packet), "Round trip mismatch")
         return result
-
-
-def numeric_tables(obj):
-    """JSON arrays become 1-based tables. #1 etc. allow mixed trigger tables."""
-    if isinstance(obj, list):
-        return {i: numeric_tables(x) for i, x in enumerate(obj, 1)}
-    if isinstance(obj, dict):
-        return {int(k[1:]) if re.fullmatch(r"#\d+", k) else k: numeric_tables(x)
-                for k, x in obj.items()}
-    return obj
 
 
 def assemble(tree, toc, version, internal):
@@ -127,66 +128,12 @@ def assemble(tree, toc, version, internal):
     return numeric_tables(packet)
 
 
-def sequence(t):
-    require(isinstance(t, dict) and set(t) == set(range(1, len(t) + 1)), "Broken array")
-    return [t[i] for i in range(1, len(t) + 1)]
-
-
-def validate(packet, codec):
-    require(packet.get("m") == "d" and packet.get("isM33kAuras") is True
-            and packet.get("v") in (1421, 2000), "Unsupported M33kAuras display")
-    items = [packet["d"]] + sequence(packet.get("c", {}))
-    for k in ("id", "uid"):
-        values = [d.get(k) for d in items]
-        require(all(isinstance(x, str) and x.strip() for x in values)
-                and len(set(values)) == len(items), "Missing or duplicate " + k)
-    by_id = {d["id"]: d for d in items}
-    order = []
-
-    def visit(d, parent=None):
-        name, kind = d["id"], d["regionType"]
-        require(name not in order, "Cycle or duplicate reference: " + name)
-        order.append(name)
-        require(0 < d["internalVersion"] <= codec.internal, "Unsupported internalVersion: " + name)
-        require(isinstance(d.get("triggers"), dict) and 1 in d["triggers"], "Missing trigger: " + name)
-        children = sequence(d.get("controlledChildren", {}))
-        if packet["v"] == 1421:
-            require(parent is None or kind not in GROUPS, "v1421 would flatten nested groups")
-            flat = list(by_id)[1:] if parent is None else []
-            require(not children or children == flat, "Bad flat order")
-            children = flat
-            require(d.get("parent", parent) == parent, "Bad flat parent")
-        else:
-            require(d.get("parent") == parent, "Bad parent: " + name)
-        require(bool(children) == (kind in GROUPS), "Wrong group structure: " + name)
-        icon = {"group": "groupIcon", "dynamicgroup": "groupIcon", "empty": "thumbnailIcon",
-                "text": "displayText", "texture": "texture", "aurabar": "texture"}.get(kind)
-        if icon:
-            require(d.get(icon), "Missing " + icon + ": " + name)
-        for key, entry in d["triggers"].items():
-            if isinstance(key, int):
-                trigger = entry["trigger"]
-                require(trigger.get("type"), "Missing trigger type: " + name)
-                if trigger["type"] == "custom":
-                    codec.lua.compile(("return " + trigger["custom"]).encode())
-        for action in d.get("actions", {}).values():
-            for field in ("custom", "customOnLoad", "customOnUnload"):
-                if action.get(field):
-                    codec.lua.compile(("return function()\n" + action[field] + "\nend").encode())
-        for child in children:
-            require(child in by_id, "Unknown child: " + str(child))
-            visit(by_id[child], name)
-
-    visit(items[0])
-    require(order == list(by_id), "Unreachable or reordered child")
-    return len(items)
-
-
 def template(spec):
     """Native regions for readable player buffs. Each child has its own trigger."""
     n, width, gap = spec.get("segments", 1), spec["width"], spec.get("gap", 0)
     require(1 <= n <= 40 and width > (n - 1) * gap and gap >= 0, "Invalid segment layout")
-    require(spec["spell"] > 0 and spec.get("height", 1) > 0, "Invalid spell or height")
+    require(type(spec["spell"]) is int and spec["spell"] > 0 and spec.get("height", 1) > 0,
+            "Invalid spell or height")
     require(spec["name"].strip() and spec.get("fontSize", 1) > 0, "Invalid name or font size")
     for key in ("color", "textColor"):
         if key in spec:
@@ -241,29 +188,58 @@ def template(spec):
     return group("Группа", [labels, row, timer(-spec["height"] - gap)])
 
 
+def read_packet(path, codec):
+    data = path.read_text(encoding="utf-8-sig").strip()
+    if data.startswith("!WA:"):
+        return codec.decode(data)
+    return numeric_tables(read_json(data))
+
+
+def unpack(packet):
+    regions(packet)
+    text = json.dumps(editable(packet), ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+    require(same(numeric_tables(read_json(text)), packet), "JSON conversion changed the packet")
+    return text + "\n"
+
+
+def distinct(*paths):
+    seen = []
+    for path in paths:
+        if path is not None:
+            for prev in seen:
+                require(path.resolve() != prev.resolve() and
+                        not (path.exists() and prev.exists() and path.samefile(prev)),
+                        "Use distinct input and output files")
+            seen.append(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--addon", type=Path, required=True, help="Trusted M33kAuras folder with Libs")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("build", "pack", "check"):
+    for name in ("build", "pack", "check", "unpack", "repack", "diff"):
         cmd = sub.add_parser(name)
         cmd.add_argument("input", type=Path)
-        if name != "check":
+        if name in ("build", "pack"):
             cmd.add_argument("--toc", required=True, type=int, help="Client interface number")
+        if name not in ("check", "diff"):
             cmd.add_argument("--out", type=Path, required=True)
         if name == "build":
             cmd.add_argument("--spell", type=int)
             cmd.add_argument("--name")
             cmd.add_argument("--segments", type=int)
             cmd.add_argument("--save-tree", type=Path, help="Save editable JSON with stable UIDs")
+        if name == "diff":
+            cmd.add_argument("other", type=Path, help="Compare encoded strings or unpacked JSON")
+        if name == "repack":
+            cmd.add_argument("--original", type=Path, help="Require unchanged metadata, IDs and hierarchy")
     args = parser.parse_args()
     codec = Codec(args.addon)
-    data = args.input.read_text(encoding="utf-8-sig")
-    if args.command == "check":
-        packet = codec.decode(data.strip())
-    else:
-        require(args.out.resolve() != args.input.resolve(), "Use a separate output file")
-        tree = json.loads(data)
+    distinct(args.input, getattr(args, "out", None), getattr(args, "save_tree", None),
+             getattr(args, "original", None))
+    warnings = []
+    if args.command in ("build", "pack"):
+        tree = read_json(args.input.read_text(encoding="utf-8-sig"))
         if args.command == "build":
             tree.update({k: getattr(args, k) for k in ("spell", "name", "segments")
                          if getattr(args, k) is not None})
@@ -271,14 +247,37 @@ def main():
         encoded = codec.build(tree, args.toc)
         packet = codec.decode(encoded)
         if args.command == "build" and args.save_tree:
-            require(args.save_tree.resolve() not in (args.input.resolve(), args.out.resolve()), "Use distinct paths")
             args.save_tree.write_text(json.dumps(tree, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         args.out.write_text(encoded, encoding="ascii")
-    print(f"OK v{packet['v']} | {validate(packet, codec)} regions | {packet['d']['id']}")
+    elif args.command == "unpack":
+        packet = codec.decode(args.input.read_text(encoding="utf-8-sig").strip())
+        args.out.write_text(unpack(packet), encoding="utf-8")
+        print(f"Decoded v{packet['v']} | {len(regions(packet))} regions | not validated")
+        return
+    elif args.command == "repack":
+        packet = numeric_tables(read_json(args.input.read_text(encoding="utf-8-sig")))
+        if args.original:
+            check_identity(read_packet(args.original, codec), packet)
+        encoded = codec.encode(packet, warnings)
+        args.out.write_text(encoded, encoding="ascii")
+    else:
+        packet = read_packet(args.input, codec)
+        if args.command == "diff":
+            diff = list(changes(packet, read_packet(args.other, codec)))
+            for line in describe(diff):
+                print(line)
+            print("1 change" if len(diff) == 1 else f"{len(diff)} changes")
+            return int(bool(diff))
+        validate(packet, codec, warnings)
+    for note in warnings:
+        print("Warning:", note, file=sys.stderr)
+    print(f"OK v{packet['v']} | {len(regions(packet))} regions | {packet['d']['id']}")
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except (ValueError, KeyError, TypeError, OSError, LuaError, zlib.error) as error:
-        raise SystemExit(f"Cannot process display: {error}") from None
+        sys.exit(main())
+    except (ValueError, KeyError, TypeError, OSError, LuaError, zlib.error, RecursionError,
+            OverflowError, AttributeError) as error:
+        print(f"Cannot process display: {error}", file=sys.stderr)
+        sys.exit(2)
