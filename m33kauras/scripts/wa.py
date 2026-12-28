@@ -164,7 +164,8 @@ def template(spec):
     def label(title, text, x=0):
         return region("text", title, x=x, displayText=text, font="Friz Quadrata TT",
                       fontSize=spec["fontSize"], color=spec["textColor"], outline="OUTLINE",
-                      automaticWidth="Fixed", fixedWidth=width / 2, justify="CENTER",
+                      automaticWidth="Fixed", fixedWidth=width if layout == "stacks" else width / 2,
+                      justify="CENTER",
                       wordWrap="Elide", customTextUpdate="event")
 
     def timer(y=0):

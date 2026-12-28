@@ -30,6 +30,20 @@ def example(name):
 
 
 class Local(unittest.TestCase):
+    def test_stack_label_width(self):
+        for width in (240, 317):
+            with self.subTest(width=width):
+                def build(name):
+                    spec = json.loads(read(ASSETS / "templates" / (name + ".json")))
+                    return template(dict(spec, width=width))
+
+                single = build("stacks")
+                self.assertEqual(single["automaticWidth"], "Fixed")
+                self.assertEqual((single["fixedWidth"], single["xOffset"]), (width, 0))
+                labels = build("group")["children"][0]["children"]
+                self.assertEqual([(d["fixedWidth"], d["xOffset"]) for d in labels],
+                                 [(width / 2, -width / 4), (width / 2, width / 4)])
+
     def test_numeric_keys(self):
         packet = assemble(example("timer"), 120107, "mock", 90)
         packet["extra"] = {1: "numeric", "#1": "text", "##1": "escaped",
